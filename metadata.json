@@ -1,0 +1,6 @@
+{
+  "name": "SMART CLIP",
+  "description": "Aplicación web especializada para descargar, dividir automáticamente por duración, subtitular y extraer fragmentos de videos largos con FFmpeg.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
