@@ -164,6 +164,33 @@ async function safeFetchWithRedirects(
   throw new Error('Demasiadas redirecciones al analizar el enlace.');
 }
 
+function cleanMediaUrl(rawUrl: string): string {
+  let candidate = rawUrl.trim()
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '')
+    .replace(/&#x22;/gi, '')
+    .replace(/&#34;/gi, '')
+    .replace(/\\u0026/gi, '&')
+    .replace(/\\u002F/gi, '/')
+    .replace(/\\\//g, '/')
+    .replace(/&quot/gi, '')
+    .replace(/^['"\[]+/, '')
+    .replace(/[)'"\],;]+$/, '')
+    .replace(/\s+/g, '');
+
+  if (candidate.includes(',')) candidate = candidate.slice(0, candidate.indexOf(','));
+
+  const urlMatch = candidate.match(/^https?:\/\/[^\s]+/i);
+  if (urlMatch) candidate = urlMatch[0];
+
+  try {
+    const url = new URL(candidate);
+    return url.toString();
+  } catch {
+    return '';
+  }
+}
+
 function inferTitleFromUrl(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
@@ -175,7 +202,12 @@ function inferTitleFromUrl(rawUrl: string): string {
   }
 }
 
-function extractMetaVideoFromHtml(html: string, baseUrl: string): { title?: string; mediaUrl?: string; mediaCandidates: string[] } {
+function extractMetaVideoFromHtml(html: string, baseUrl: string): {
+  title?: string;
+  mediaUrl?: string;
+  mediaCandidates: string[];
+  embedCandidates: string[];
+} {
   const titleMatch =
     html.match(/<meta[^>]+(?:property|name)=["'](?:og:title|twitter:title)["'][^>]+content=["']([^"']+)["']/i) ||
     html.match(/<title[^>]*>([^<]+)<\/title>/i);
@@ -186,14 +218,26 @@ function extractMetaVideoFromHtml(html: string, baseUrl: string): { title?: stri
     .replace(/\\u002F/gi, '/')
     .replace(/&amp;/gi, '&')
     .replace(/&#x2f;/gi, '/')
-    .replace(/&#47;/g, '/');
+    .replace(/&#47;/g, '/')
+    .replace(/&quot;/gi, '"');
 
   const candidates = new Set<string>();
+  const embeds = new Set<string>();
+
   const addCandidate = (raw: string | undefined) => {
     if (!raw) return;
+    const cleaned = cleanMediaUrl(raw);
+    if (!cleaned) return;
     try {
-      const candidate = new URL(raw.trim(), baseUrl).toString();
-      if (/\.(?:mp4|m3u8|webm|mov|mkv)(?:\?|$)/i.test(candidate)) candidates.add(candidate);
+      const url = new URL(cleaned);
+      const host = url.hostname.toLowerCase();
+      if (
+        /\.(?:mp4|m3u8|webm|mov|mkv)(?:\?|$)/i.test(url.toString()) ||
+        host.includes('vkuser.net') ||
+        host.includes('okcdn.') ||
+        host.includes('ok.ru') ||
+        url.pathname.includes('/video.m3u8')
+      ) candidates.add(url.toString());
     } catch {
       // Ignore malformed or unresolved relative values.
     }
@@ -206,22 +250,39 @@ function extractMetaVideoFromHtml(html: string, baseUrl: string): { title?: stri
   let match: RegExpExecArray | null;
   while ((match = sourcePattern.exec(decoded)) !== null) addCandidate(match[1]);
 
-  const configPattern = /(?:["'\[])(?:file|src|source|url)(?:["']\]?)[\s:=]+["']([^"']+\.(?:mp4|m3u8|webm|mov|mkv)(?:\?[^"']*)?)["']/gi;
-  while ((match = configPattern.exec(decoded)) !== null) addCandidate(match[1]);
+  const iframePattern = /<iframe[^>]+(?:src|data-src)=["']([^"']+)["']/gi;
+  while ((match = iframePattern.exec(decoded)) !== null) {
+    try { embeds.add(new URL(match[1], baseUrl).toString()); } catch { /* ignore */ }
+  }
 
-  const absolutePattern = /https?:\/\/[^\s"'<>\\]+\.(?:mp4|m3u8|webm|mov|mkv)(?:\?[^\s"'<>\\]*)?/gi;
+  const absolutePattern = /https?:\\?\/\\?\/[^\s"'<>&]+(?:\.(?:mp4|m3u8|webm|mov|mkv)|vkuser\.net|okcdn\.[^\s"'<>&]+)/gi;
   while ((match = absolutePattern.exec(decoded)) !== null) addCandidate(match[0].replace(/[),;]+$/, ''));
 
+  const escapedUrlPattern = /https?:\\?\/\\?\/[^"'\s]+/gi;
+  while ((match = escapedUrlPattern.exec(decoded)) !== null) addCandidate(match[0].replace(/[),;]+$/, ''));
+
   const firstCandidate = candidates.values().next().value as string | undefined;
-  return { title: titleMatch?.[1]?.trim(), mediaUrl: firstCandidate, mediaCandidates: Array.from(candidates).slice(0, 20) };
+  return {
+    title: titleMatch?.[1]?.trim(),
+    mediaUrl: firstCandidate,
+    mediaCandidates: Array.from(candidates).slice(0, 30),
+    embedCandidates: Array.from(embeds).slice(0, 10),
+  };
 }
 
 export async function analyzeExternalUrl(rawUrl: string): Promise<UrlAnalysisResult> {
+  const cleanedUrl = cleanMediaUrl(rawUrl);
+  if (!cleanedUrl) {
+    throw new Error('El enlace ingresado no contiene una URL válida.');
+  }
+  rawUrl = cleanedUrl;
+
   const { response, finalUrl } = await safeFetchWithRedirects(rawUrl, {
     method: 'GET',
     headers: {
-      Range: 'bytes=0-65535',
       'User-Agent': 'SMART-CLIP/1.0',
+      Referer: 'https://seriesbiblicas.net/',
+      Accept: '*/*',
     },
   });
 
@@ -261,6 +322,29 @@ export async function analyzeExternalUrl(rawUrl: string): Promise<UrlAnalysisRes
 
     const extracted = extractMetaVideoFromHtml(html, finalUrl);
     if (extracted.title) detectedTitle = sanitizeFilename(extracted.title, detectedTitle);
+
+    for (const embedUrl of extracted.embedCandidates) {
+      try {
+        const embedResult = await safeFetchWithRedirects(embedUrl, {
+          method: 'GET',
+          headers: { 'User-Agent': 'SMART-CLIP/1.0', Range: 'bytes=0-65535' },
+        });
+        if (embedResult.response.ok) {
+          const embedHtml = await embedResult.response.text().catch(() => '');
+          const embedExtracted = extractMetaVideoFromHtml(embedHtml, embedResult.finalUrl);
+          for (const candidate of embedExtracted.mediaCandidates) {
+            extracted.mediaCandidates.push(candidate);
+          }
+          if (!extracted.mediaUrl && embedExtracted.mediaUrl) {
+            extracted.mediaUrl = embedExtracted.mediaUrl;
+          }
+        } else {
+          await embedResult.response.body?.cancel().catch(() => undefined);
+        }
+      } catch {
+        // Un iframe protegido o inaccesible se deja sin intentar evadir su protección.
+      }
+    }
 
     if (extracted.mediaUrl && /\.(mp4|mov|mkv|webm|m3u8)(\?|$)/i.test(extracted.mediaUrl)) {
       const redirected = await safeFetchWithRedirects(extracted.mediaUrl, {
@@ -381,6 +465,16 @@ export async function analyzeExternalUrl(rawUrl: string): Promise<UrlAnalysisRes
 
 export async function downloadExternalVideo(projectId: string, rawUrl: string): Promise<void> {
   const dirs = getProjectDirs(projectId);
+  rawUrl = cleanMediaUrl(rawUrl);
+  if (!rawUrl) {
+    await updateProject(projectId, (p) => ({
+      ...p,
+      status: 'error',
+      errorMessage: 'El enlace de descarga está incompleto o contiene datos del reproductor mezclados.',
+      progress: { phase: 'idle', percent: 0, currentClip: 0, totalClips: 0, message: 'Enlace multimedia inválido' },
+    }));
+    return;
+  }
 
   await updateProject(projectId, (p) => ({
     ...p,
@@ -398,7 +492,11 @@ export async function downloadExternalVideo(projectId: string, rawUrl: string): 
   try {
     const { response, finalUrl } = await safeFetchWithRedirects(rawUrl, {
       method: 'GET',
-      headers: { 'User-Agent': 'SMART-CLIP/1.0' },
+      headers: {
+        'User-Agent': 'SMART-CLIP/1.0',
+        Referer: 'https://seriesbiblicas.net/',
+        Accept: '*/*',
+      },
     });
 
     if (!response.ok || !response.body) {
@@ -435,6 +533,8 @@ export async function downloadExternalVideo(projectId: string, rawUrl: string): 
       }));
       const hlsRes = await runBinary('ffmpeg', [
         '-y',
+        '-headers',
+        'Referer: https://seriesbiblicas.net/\r\nUser-Agent: SMART-CLIP/1.0\r\n',
         '-i',
         finalUrl,
         '-c',

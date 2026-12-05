@@ -150,10 +150,22 @@ async function startServer() {
         status: 'downloading',
       });
 
+      const visibleProject = await updateProject(project.id, (p) => ({
+        ...p,
+        status: 'downloading',
+        progress: {
+          phase: 'downloading',
+          percent: 2,
+          currentClip: 0,
+          totalClips: 0,
+          message: 'Conectando con el servidor multimedia autorizado...',
+        },
+      }));
+
       // Run download asynchronously so large files don't time out the HTTP request
       void downloadExternalVideo(project.id, url.trim());
 
-      res.status(202).json({ project });
+      res.status(202).json({ project: visibleProject });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'No se pudo iniciar la descarga.',
