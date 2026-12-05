@@ -30,6 +30,10 @@ import {
   generateSubtitlesForProject,
   saveSubtitleFiles,
 } from './server/subtitles.ts';
+import {
+  fetchExternalCatalog,
+  fetchExternalDetail,
+} from './server/externalSources.ts';
 
 dotenv.config();
 
@@ -634,6 +638,38 @@ async function startServer() {
       if (!res.headersSent) {
         res.status(500).json({ error: err instanceof Error ? err.message : 'Error al generar el ZIP.' });
       }
+    }
+  });
+
+  // --- External Sources: SeriesBiblicas.net ---
+  app.get('/api/external-sources/seriesbiblicas/catalog', async (req, res) => {
+    try {
+      const query = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const type = req.query.type === 'series' || req.query.type === 'movies'
+        ? req.query.type
+        : 'all';
+      const page = Number(req.query.page || 1);
+      const result = await fetchExternalCatalog({ query, type, page });
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'No se pudo consultar el catálogo externo.',
+      });
+    }
+  });
+
+  app.get('/api/external-sources/seriesbiblicas/detail', async (req, res) => {
+    try {
+      if (typeof req.query.url !== 'string' || !req.query.url.trim()) {
+        res.status(400).json({ error: 'Debes seleccionar una página de contenido válida.' });
+        return;
+      }
+      const detail = await fetchExternalDetail(req.query.url);
+      res.json({ detail });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'No se pudo consultar el contenido seleccionado.',
+      });
     }
   });
 

@@ -5,7 +5,8 @@ export type NavSection =
   | 'cortar'
   | 'subtitulos'
   | 'fragmentos'
-  | 'historial';
+  | 'historial'
+  | 'fuentes';
 
 export type SourceType = 'upload' | 'url';
 
@@ -145,3 +146,26 @@ export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
   bold: true,
   applyToAllClips: true,
 };
+
+export interface ExternalCatalogItem {
+  title: string;
+  url: string;
+  thumbnail?: string;
+  type: 'series' | 'pelicula' | 'otro';
+}
+
+export interface ExternalEpisode {
+  title: string;
+  url: string;
+}
+
+export interface ExternalSourceDetail {
+  title: string;
+  url: string;
+  thumbnail?: string;
+  languages: string[];
+  languageLinks: Record<string, string>;
+  episodes: ExternalEpisode[];
+  mediaCandidates: string[];
+  iframeBlocked: boolean;
+}

@@ -7,6 +7,7 @@ import {
   Captions,
   Film,
   FolderUp,
+  Globe2,
   History,
   Home,
   Link2,
@@ -24,6 +25,7 @@ import { HistoryView } from './components/HistoryView';
 import { HomeView } from './components/HomeView';
 import { SubtitlesView } from './components/SubtitlesView';
 import { UploadPcView } from './components/UploadPcView';
+import { ExternalSourcesView } from './components/ExternalSourcesView';
 import type { NavSection, VideoProject } from './types';
 
 const ACTIVE_PROJECT_KEY = 'smartclip_active_project_id';
@@ -40,6 +42,7 @@ const NAV_ITEMS: Array<{
   { id: 'subtitulos', label: 'Subtítulos', icon: Captions },
   { id: 'fragmentos', label: 'Mis fragmentos', icon: Film },
   { id: 'historial', label: 'Historial', icon: History },
+  { id: 'fuentes', label: 'Fuentes externas', icon: Globe2 },
 ];
 
 export default function App() {
@@ -340,6 +343,13 @@ export default function App() {
               )}
               {section === 'descargar' && (
                 <DownloadUrlView
+                  activeProject={activeProject}
+                  onProjectCreated={handleUpsertProject}
+                  onNavigate={navigateTo}
+                />
+              )}
+              {section === 'fuentes' && (
+                <ExternalSourcesView
                   activeProject={activeProject}
                   onProjectCreated={handleUpsertProject}
                   onNavigate={navigateTo}

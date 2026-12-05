@@ -231,3 +231,22 @@ export async function downloadClipsZip(
   a.remove();
   URL.revokeObjectURL(url);
 }
+
+export async function fetchSeriesBiblicasCatalog(options: {
+  query?: string;
+  type?: 'all' | 'series' | 'movies';
+  page?: number;
+}): Promise<{ items: import('../types').ExternalCatalogItem[]; sourceUrl: string }> {
+  const params = new URLSearchParams();
+  if (options.query) params.set('q', options.query);
+  if (options.type) params.set('type', options.type);
+  if (options.page) params.set('page', String(options.page));
+  return handleJson(await fetch(`/api/external-sources/seriesbiblicas/catalog?${params}`));
+}
+
+export async function fetchSeriesBiblicasDetail(url: string): Promise<import('../types').ExternalSourceDetail> {
+  const data = await handleJson<{ detail: import('../types').ExternalSourceDetail }>(
+    await fetch(`/api/external-sources/seriesbiblicas/detail?url=${encodeURIComponent(url)}`),
+  );
+  return data.detail;
+}
