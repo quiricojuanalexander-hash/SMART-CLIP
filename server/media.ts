@@ -243,6 +243,12 @@ function extractMetaVideoFromHtml(html: string, baseUrl: string): {
     }
   };
 
+  const hlsMatch = decoded.match(/["']hlsManifestUrl["']\s*:\s*["']([^"']+)/i);
+  if (hlsMatch?.[1]) addCandidate(hlsMatch[1].replace(/\\u0026/gi, '&').replace(/\\\//g, '/'));
+
+  const fullVideoMatch = decoded.match(/["']name["']\s*:\s*["']full["'][^}]*?["']url["']\s*:\s*["']([^"']+)/i);
+  if (fullVideoMatch?.[1]) addCandidate(fullVideoMatch[1].replace(/\\u0026/gi, '&').replace(/\\\//g, '/'));
+
   const ogVideoMatch = decoded.match(/<meta[^>]+(?:property|name)=["'](?:og:video:secure_url|og:video:url|og:video|twitter:player:stream)["'][^>]+content=["']([^"']+)["']/i);
   addCandidate(ogVideoMatch?.[1]);
 
@@ -255,8 +261,17 @@ function extractMetaVideoFromHtml(html: string, baseUrl: string): {
     try { embeds.add(new URL(match[1], baseUrl).toString()); } catch { /* ignore */ }
   }
 
+  const okEmbedPattern = /https?:\\?\/\\?\/ok\.ru\\?\/videoembed\\?\/([0-9]+)|https?:\/\/ok\.ru\/videoembed\/([0-9]+)/gi;
+  while ((match = okEmbedPattern.exec(decoded)) !== null) {
+    const id = match[1] || match[2];
+    if (id) embeds.add(`https://ok.ru/videoembed/${id}`);
+  }
+
   const absolutePattern = /https?:\\?\/\\?\/[^\s"'<>&]+(?:\.(?:mp4|m3u8|webm|mov|mkv)|vkuser\.net|okcdn\.[^\s"'<>&]+)/gi;
   while ((match = absolutePattern.exec(decoded)) !== null) addCandidate(match[0].replace(/[),;]+$/, ''));
+
+  const signedMediaPattern = new RegExp("https?://[^\"'\\s<>]+(?:vkuser\\.net|video\\.m3u8)[^\"'\\s<>]*", 'gi');
+  while ((match = signedMediaPattern.exec(decoded)) !== null) addCandidate(match[0].replace(/[),;]+$/, ''));
 
   const escapedUrlPattern = /https?:\\?\/\\?\/[^"'\s]+/gi;
   while ((match = escapedUrlPattern.exec(decoded)) !== null) addCandidate(match[0].replace(/[),;]+$/, ''));
@@ -531,6 +546,14 @@ export async function downloadExternalVideo(projectId: string, rawUrl: string): 
           message: 'Descargando flujo HLS autorizado...',
         },
       }));
+      let hlsDurationSec = 0;
+      try {
+        const hlsMetadata = await probeVideo(finalUrl, 'Flujo HLS');
+        hlsDurationSec = hlsMetadata.durationSec;
+      } catch {
+        hlsDurationSec = 0;
+      }
+
       const hlsRes = await runBinary('ffmpeg', [
         '-y',
         '-headers',
@@ -542,7 +565,28 @@ export async function downloadExternalVideo(projectId: string, rawUrl: string): 
         '-bsf:a',
         'aac_adtstoasc',
         sourcePath,
-      ]);
+      ], {
+        onStderrLine: (line) => {
+          if (hlsDurationSec <= 0) return;
+          const timeMatch = line.match(/time=(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)?/);
+          if (!timeMatch) return;
+          const processedSec =
+            Number(timeMatch[1]) * 3600 +
+            Number(timeMatch[2]) * 60 +
+            Number(timeMatch[3] || 0);
+          const percent = Math.min(92, 15 + Math.round((processedSec / hlsDurationSec) * 77));
+          void updateProject(projectId, (p) => ({
+            ...p,
+            progress: {
+              phase: 'downloading',
+              percent,
+              currentClip: 0,
+              totalClips: 0,
+              message: `Descargando flujo HLS autorizado... ${percent}%`,
+            },
+          }));
+        },
+      });
       if (hlsRes.code !== 0) {
         throw new Error('Error al descargar el flujo HLS.');
       }
