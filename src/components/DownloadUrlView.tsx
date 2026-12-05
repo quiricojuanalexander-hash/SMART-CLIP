@@ -1,6 +1,6 @@
 import { AlertCircle, CheckCircle2, Download, Link2, Loader2, Scissors } from 'lucide-react';
 import { useState } from 'react';
-import { analyzeUrl, startUrlDownload } from '../api/client';
+import { analyzeUrl, downloadSourceVideo, startUrlDownload } from '../api/client';
 import type { NavSection, UrlAnalysisResult, VideoProject } from '../types';
 import { formatBytes, formatDuration } from '../utils/format';
 
@@ -253,14 +253,31 @@ export function DownloadUrlView({
                 {activeProject.metadata.format} · {formatBytes(activeProject.metadata.sizeBytes)}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('cortar')}
-              className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Scissors className="w-4 h-4" />
-              Ir a Cortar video
-            </button>
+            <div className="flex flex-wrap gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={async () => {
+                  setError(null);
+                  try {
+                    await downloadSourceVideo(activeProject.id);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'No se pudo descargar el video al equipo.');
+                  }
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" />
+                Descargar al PC
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('cortar')}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Scissors className="w-4 h-4" />
+                Ir a Cortar video
+              </button>
+            </div>
           </div>
 
           <div className="aspect-video w-full bg-black rounded-lg overflow-hidden border border-white/[0.08]">

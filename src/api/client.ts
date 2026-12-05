@@ -222,14 +222,55 @@ export async function downloadClipsZip(
     throw new Error(err.error || 'No se pudo generar el archivo ZIP.');
   }
   const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = options.filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  triggerBrowserDownload(blob, getFilenameFromDisposition(res, options.filename));
+}
+
+function triggerBrowserDownload(blob: Blob, filename: string): void {
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
+function getFilenameFromDisposition(res: Response, fallback: string): string {
+  const disposition = res.headers.get('content-disposition') || '';
+  const utfMatch = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utfMatch?.[1]) {
+    try { return decodeURIComponent(utfMatch[1]); } catch { /* use fallback */ }
+  }
+  const asciiMatch = disposition.match(/filename="?([^";]+)"?/i);
+  return asciiMatch?.[1] || fallback;
+}
+
+export async function downloadProjectFile(url: string, fallbackFilename: string): Promise<void> {
+  const res = await fetch(url);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({})) as { error?: string };
+    throw new Error(err.error || 'No se pudo descargar el archivo.');
+  }
+  const blob = await res.blob();
+  triggerBrowserDownload(blob, getFilenameFromDisposition(res, fallbackFilename));
+}
+
+export async function downloadSourceVideo(projectId: string): Promise<void> {
+  await downloadProjectFile(
+    `/api/projects/${encodeURIComponent(projectId)}/source/download`,
+    `video-${projectId}.mp4`,
+  );
+}
+
+export async function downloadSubtitleFile(projectId: string, format: 'srt' | 'vtt', clipId?: string): Promise<void> {
+  const params = new URLSearchParams({ format });
+  if (clipId) params.set('clipId', clipId);
+  await downloadProjectFile(
+    `/api/projects/${encodeURIComponent(projectId)}/subtitles/download?${params}`,
+    `subtitulos.${format}`,
+  );
 }
 
 export async function fetchSeriesBiblicasCatalog(options: {

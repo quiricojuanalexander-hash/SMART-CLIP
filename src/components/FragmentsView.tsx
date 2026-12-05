@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useState } from 'react';
-import { downloadClipsZip } from '../api/client';
+import { downloadClipsZip, downloadProjectFile } from '../api/client';
 import type { NavSection, VideoClip, VideoProject } from '../types';
 import { formatBytes, formatDuration, formatTimestamp } from '../utils/format';
 
@@ -96,6 +96,21 @@ export function FragmentsView({
       setError(err instanceof Error ? err.message : 'No se pudo descargar el ZIP.');
     } finally {
       setZipLoading(false);
+    }
+  }
+
+  async function handleClipDownload(clip: VideoClip) {
+    if (!activeProject) return;
+    setError(null);
+    const burned = hasAnyBurned && preferBurned && Boolean(clip.burnedFilename);
+    try {
+      await downloadProjectFile(
+        `/api/projects/${encodeURIComponent(activeProject.id)}/clips/${encodeURIComponent(clip.id)}/download?burned=${burned}`,
+        `fragmento_${String(clip.index).padStart(3, '0')}.mp4`,
+      );
+      window.setTimeout(() => onRefreshProject(activeProject.id), 500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo descargar el fragmento.');
     }
   }
 
@@ -279,15 +294,14 @@ export function FragmentsView({
                       <Play className="w-3.5 h-3.5" />
                       Reproducir
                     </button>
-                    <a
-                      href={getClipDownloadHref(clip)}
-                      download
-                      onClick={() => setTimeout(() => onRefreshProject(activeProject.id), 1000)}
+                    <button
+                      type="button"
+                      onClick={() => void handleClipDownload(clip)}
                       className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors whitespace-nowrap"
                     >
                       <Download className="w-3.5 h-3.5" />
                       Descargar
-                    </a>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -342,15 +356,14 @@ export function FragmentsView({
                     <Play className="w-3.5 h-3.5" />
                     Reproducir
                   </button>
-                  <a
-                    href={getClipDownloadHref(clip)}
-                    download
-                    onClick={() => setTimeout(() => onRefreshProject(activeProject.id), 1000)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors whitespace-nowrap"
+                  <button
+                    type="button"
+                    onClick={() => void handleClipDownload(clip)}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors whitespace-nowrap"
                   >
                     <Download className="w-3.5 h-3.5" />
                     Descargar
-                  </a>
+                  </button>
                 </div>
               </div>
             );

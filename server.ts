@@ -309,6 +309,26 @@ async function startServer() {
     }
   });
 
+  app.get('/api/projects/:id/source/download', async (req, res) => {
+    try {
+      const project = getProjectById(req.params.id);
+      if (!project) {
+        res.status(404).json({ error: 'Proyecto no encontrado.' });
+        return;
+      }
+      const sourcePath = await findSourceFile(req.params.id);
+      if (!sourcePath) {
+        res.status(404).json({ error: 'Video fuente no encontrado.' });
+        return;
+      }
+      const ext = path.extname(sourcePath).toLowerCase() || '.mp4';
+      const downloadName = `${sanitizeFilename(project.title)}${ext}`;
+      res.download(sourcePath, downloadName);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Error al descargar el video fuente.' });
+    }
+  });
+
   // --- Automatic Video Splitting ---
   app.post('/api/projects/:id/split', async (req, res) => {
     try {

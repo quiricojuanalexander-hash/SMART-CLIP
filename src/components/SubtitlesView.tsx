@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  downloadSubtitleFile,
   saveSubtitlesAndStyle,
   startBurnSubtitles,
   startSubtitleGeneration,
@@ -299,13 +300,10 @@ export function SubtitlesView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <a
-            href={
-              cues.length > 0
-                ? `/api/projects/${encodeURIComponent(activeProject.id)}/subtitles/download?format=srt`
-                : undefined
-            }
-            aria-disabled={cues.length === 0}
+          <button
+            type="button"
+            disabled={cues.length === 0}
+            onClick={() => { if (activeProject) void downloadSubtitleFile(activeProject.id, 'srt'); }}
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
               cues.length > 0
                 ? 'bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 border-white/[0.1]'
@@ -314,14 +312,11 @@ export function SubtitlesView({
           >
             <Download className="w-3.5 h-3.5" />
             Descargar SRT
-          </a>
-          <a
-            href={
-              cues.length > 0
-                ? `/api/projects/${encodeURIComponent(activeProject.id)}/subtitles/download?format=vtt`
-                : undefined
-            }
-            aria-disabled={cues.length === 0}
+          </button>
+          <button
+            type="button"
+            disabled={cues.length === 0}
+            onClick={() => { if (activeProject) void downloadSubtitleFile(activeProject.id, 'vtt'); }}
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
               cues.length > 0
                 ? 'bg-white/[0.06] hover:bg-white/[0.12] text-slate-100 border-white/[0.1]'
@@ -330,7 +325,7 @@ export function SubtitlesView({
           >
             <Download className="w-3.5 h-3.5" />
             Descargar VTT
-          </a>
+          </button>
         </div>
       </div>
 
