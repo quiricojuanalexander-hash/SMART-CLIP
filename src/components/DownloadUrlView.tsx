@@ -194,13 +194,22 @@ export function DownloadUrlView({
               <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
               <div className="space-y-2">
                 <p>{analysis.notice}</p>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('subir')}
-                  className="text-xs font-medium text-[#60A5FA] hover:underline"
-                >
-                  Subir el archivo desde tu PC en su lugar
-                </button>
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={() => window.open(analysis.url, '_blank', 'noopener,noreferrer')}
+                    className="text-xs font-medium text-[#60A5FA] hover:underline"
+                  >
+                    Abrir página oficial y opciones autorizadas
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('subir')}
+                    className="text-xs font-medium text-[#60A5FA] hover:underline"
+                  >
+                    Subir el archivo desde tu PC en su lugar
+                  </button>
+                </div>
               </div>
             </div>
           )}

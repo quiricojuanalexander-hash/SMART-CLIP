@@ -175,29 +175,45 @@ function inferTitleFromUrl(rawUrl: string): string {
   }
 }
 
-function extractMetaVideoFromHtml(html: string, baseUrl: string): { title?: string; mediaUrl?: string } {
+function extractMetaVideoFromHtml(html: string, baseUrl: string): { title?: string; mediaUrl?: string; mediaCandidates: string[] } {
   const titleMatch =
-    html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
+    html.match(/<meta[^>]+(?:property|name)=["'](?:og:title|twitter:title)["'][^>]+content=["']([^"']+)["']/i) ||
     html.match(/<title[^>]*>([^<]+)<\/title>/i);
-  const ogVideoMatch =
-    html.match(/<meta[^>]+property=["']og:video:secure_url["'][^>]+content=["']([^"']+)["']/i) ||
-    html.match(/<meta[^>]+property=["']og:video:url["'][^>]+content=["']([^"']+)["']/i) ||
-    html.match(/<meta[^>]+property=["']og:video["'][^>]+content=["']([^"']+)["']/i) ||
-    html.match(/<source[^>]+src=["']([^"']+\.(?:mp4|m3u8|webm|mov)[^"']*)["']/i) ||
-    html.match(/<video[^>]+src=["']([^"']+)["']/i);
 
-  let mediaUrl: string | undefined;
-  if (ogVideoMatch?.[1]) {
+  const decoded = html
+    .replace(/\\\//g, '/')
+    .replace(/\\u0026/gi, '&')
+    .replace(/\\u002F/gi, '/')
+    .replace(/&amp;/gi, '&')
+    .replace(/&#x2f;/gi, '/')
+    .replace(/&#47;/g, '/');
+
+  const candidates = new Set<string>();
+  const addCandidate = (raw: string | undefined) => {
+    if (!raw) return;
     try {
-      mediaUrl = new URL(ogVideoMatch[1], baseUrl).toString();
+      const candidate = new URL(raw.trim(), baseUrl).toString();
+      if (/\.(?:mp4|m3u8|webm|mov|mkv)(?:\?|$)/i.test(candidate)) candidates.add(candidate);
     } catch {
-      mediaUrl = undefined;
+      // Ignore malformed or unresolved relative values.
     }
-  }
-  return {
-    title: titleMatch?.[1]?.trim(),
-    mediaUrl,
   };
+
+  const ogVideoMatch = decoded.match(/<meta[^>]+(?:property|name)=["'](?:og:video:secure_url|og:video:url|og:video|twitter:player:stream)["'][^>]+content=["']([^"']+)["']/i);
+  addCandidate(ogVideoMatch?.[1]);
+
+  const sourcePattern = /<(?:source|video)[^>]+(?:src|data-src|data-video-src)=["']([^"']+)["']/gi;
+  let match: RegExpExecArray | null;
+  while ((match = sourcePattern.exec(decoded)) !== null) addCandidate(match[1]);
+
+  const configPattern = /(?:["'\[])(?:file|src|source|url)(?:["']\]?)[\s:=]+["']([^"']+\.(?:mp4|m3u8|webm|mov|mkv)(?:\?[^"']*)?)["']/gi;
+  while ((match = configPattern.exec(decoded)) !== null) addCandidate(match[1]);
+
+  const absolutePattern = /https?:\/\/[^\s"'<>\\]+\.(?:mp4|m3u8|webm|mov|mkv)(?:\?[^\s"'<>\\]*)?/gi;
+  while ((match = absolutePattern.exec(decoded)) !== null) addCandidate(match[0].replace(/[),;]+$/, ''));
+
+  const firstCandidate = candidates.values().next().value as string | undefined;
+  return { title: titleMatch?.[1]?.trim(), mediaUrl: firstCandidate, mediaCandidates: Array.from(candidates).slice(0, 20) };
 }
 
 export async function analyzeExternalUrl(rawUrl: string): Promise<UrlAnalysisResult> {
@@ -253,6 +269,48 @@ export async function analyzeExternalUrl(rawUrl: string): Promise<UrlAnalysisRes
       });
       await redirected.response.body?.cancel().catch(() => undefined);
       candidateUrl = redirected.finalUrl;
+    } else if (extracted.mediaCandidates.length > 0) {
+      let foundMedia = false;
+      for (const mediaCandidate of extracted.mediaCandidates) {
+        if (!/\.(?:mp4|mov|mkv|webm|m3u8)(?:\?|$)/i.test(mediaCandidate)) continue;
+        try {
+          const redirected = await safeFetchWithRedirects(mediaCandidate, {
+            method: 'GET',
+            headers: { Range: 'bytes=0-1023', 'User-Agent': 'SMART-CLIP/1.0' },
+          });
+          const candidateType = (redirected.response.headers.get('content-type') || '').toLowerCase();
+          const candidateUrlValue = redirected.finalUrl;
+          await redirected.response.body?.cancel().catch(() => undefined);
+          if (
+            redirected.response.status === 206 ||
+            redirected.response.status === 200 ||
+            candidateType.startsWith('video/') ||
+            candidateType.includes('mpegurl') ||
+            /\.(?:mp4|mov|mkv|webm|m3u8)(?:\?|$)/i.test(candidateUrlValue)
+          ) {
+            candidateUrl = candidateUrlValue;
+            foundMedia = true;
+            break;
+          }
+        } catch {
+          // Probar el siguiente enlace directo anunciado por la página.
+        }
+      }
+      if (!foundMedia) {
+        return {
+          valid: true,
+          url: finalUrl,
+          title: detectedTitle,
+          format: 'Página web',
+          qualityLabel: 'No expone flujo directo',
+          durationSec: null,
+          sizeBytes: null,
+          supportsDirectDownload: false,
+          availableQualities: [],
+          notice:
+            'No se encontró una fuente MP4, M3U8 o multimedia directa públicamente verificable. El contenido puede estar protegido o reproducirse desde un reproductor externo. SMART CLIP no evadirá DRM ni restricciones; abre la página oficial para usar sus opciones autorizadas o pega aquí un enlace directo que tengas permiso de descargar.',
+        };
+      }
     } else {
       return {
         valid: true,
@@ -265,7 +323,7 @@ export async function analyzeExternalUrl(rawUrl: string): Promise<UrlAnalysisRes
         supportsDirectDownload: false,
         availableQualities: [],
         notice:
-          'Esta página no expone un enlace de video directo o utiliza reproducción protegida. SMART CLIP solo descarga enlaces directos (.mp4, .mov, .mkv, .webm, .m3u8) o archivos autorizados sin evadir DRM.',
+          'No se encontró una fuente MP4, M3U8 o multimedia directa públicamente verificable. El contenido puede estar protegido o reproducirse desde un reproductor externo. SMART CLIP no evadirá DRM ni restricciones; abre la página oficial para usar sus opciones autorizadas o pega aquí un enlace directo que tengas permiso de descargar.',
       };
     }
   } else {
@@ -518,7 +576,6 @@ export function buildClipWindows(
   while (cursor < endBound - 0.25) {
     const nextEnd = Math.min(endBound, cursor + clipDur);
     if (nextEnd - cursor < 0.5 && windows.length > 0) {
-      // Absorb tiny trailing sub-0.5s sliver into the previous clip so no content is lost
       windows[windows.length - 1].endSec = Number(endBound.toFixed(2));
       break;
     }
@@ -536,32 +593,19 @@ export function buildClipWindows(
 
 export async function runSplitJob(projectId: string, cutConfig: CutConfig): Promise<void> {
   const project = getProjectById(projectId);
-  if (!project || !project.metadata) {
-    throw new Error('El proyecto aún no tiene un video listo para procesar.');
-  }
+  if (!project || !project.metadata) throw new Error('El proyecto aún no tiene un video listo para procesar.');
 
   const sourcePath = await findSourceFile(projectId);
-  if (!sourcePath) {
-    throw new Error('No se encontró el archivo de video en el servidor.');
-  }
+  if (!sourcePath) throw new Error('No se encontró el archivo de video en el servidor.');
 
   const dirs = getProjectDirs(projectId);
   const windows = buildClipWindows(project.metadata.durationSec, cutConfig);
-  if (windows.length === 0) {
-    throw new Error('El intervalo seleccionado es demasiado corto para generar fragmentos.');
-  }
+  if (windows.length === 0) throw new Error('El intervalo seleccionado es demasiado corto para generar fragmentos.');
 
-  // Clear previous clips
   const existingClips = await fs.readdir(dirs.clipsDir).catch(() => []);
-  for (const f of existingClips) {
-    await fs.rm(resolveSafePath(dirs.clipsDir, f), { force: true });
-  }
+  for (const f of existingClips) await fs.rm(resolveSafePath(dirs.clipsDir, f), { force: true });
   const existingThumbs = await fs.readdir(dirs.thumbsDir).catch(() => []);
-  for (const f of existingThumbs) {
-    if (f !== 'poster.jpg') {
-      await fs.rm(resolveSafePath(dirs.thumbsDir, f), { force: true });
-    }
-  }
+  for (const f of existingThumbs) if (f !== 'poster.jpg') await fs.rm(resolveSafePath(dirs.thumbsDir, f), { force: true });
 
   const shouldBurnSubs = cutConfig.burnSubtitles && project.subtitles.length > 0;
 
@@ -572,79 +616,38 @@ export async function runSplitJob(projectId: string, cutConfig: CutConfig): Prom
     cutConfig,
     clips: [],
     progress: {
-      phase: 'cutting',
-      percent: 2,
-      currentClip: 0,
-      totalClips: windows.length,
+      phase: 'cutting', percent: 2, currentClip: 0, totalClips: windows.length,
       message: `Iniciando división en ${windows.length} fragmentos...`,
     },
   }));
 
   try {
-    const canStreamCopyVideo =
-      ['h264', 'hevc', 'h265'].includes(project.metadata.videoCodec.toLowerCase());
-    const canStreamCopyAudio =
-      !project.metadata.hasAudio ||
-      ['aac', 'mp3'].includes(project.metadata.audioCodec.toLowerCase());
-
-    const useFastCopy =
-      cutConfig.encodingMode === 'fast_copy' && !shouldBurnSubs && canStreamCopyVideo;
-
+    const canStreamCopyVideo = ['h264', 'hevc', 'h265'].includes(project.metadata.videoCodec.toLowerCase());
+    const canStreamCopyAudio = !project.metadata.hasAudio || ['aac', 'mp3'].includes(project.metadata.audioCodec.toLowerCase());
+    const useFastCopy = cutConfig.encodingMode === 'fast_copy' && !shouldBurnSubs && canStreamCopyVideo;
     const generatedClips: VideoClip[] = [];
 
     if (useFastCopy) {
-      // Single-pass FFmpeg segmenter guarantees zero content lost between consecutive cuts
       await updateProject(projectId, (p) => ({
         ...p,
         progress: {
-          phase: 'cutting',
-          percent: 15,
-          currentClip: 0,
-          totalClips: windows.length,
+          phase: 'cutting', percent: 15, currentClip: 0, totalClips: windows.length,
           message: 'Dividiendo rápidamente sin recodificar el video...',
         },
       }));
 
       const segmentPattern = resolveSafePath(dirs.clipsDir, 'seg_%04d.mp4');
       const args: string[] = ['-y'];
-
       if (cutConfig.mode === 'range') {
         const rangeLen = Math.max(1, cutConfig.rangeEndSec - cutConfig.rangeStartSec);
         args.push('-ss', String(cutConfig.rangeStartSec), '-t', String(rangeLen));
       }
-
-      args.push(
-        '-i',
-        sourcePath,
-        '-map',
-        '0:v:0',
-        '-map',
-        '0:a?',
-        '-c:v',
-        'copy',
-        '-c:a',
-        canStreamCopyAudio ? 'copy' : 'aac',
-        ...(canStreamCopyAudio ? [] : ['-b:a', '192k']),
-        '-f',
-        'segment',
-        '-segment_time',
-        String(Math.max(5, Math.round(cutConfig.clipDurationSec))),
-        '-reset_timestamps',
-        '1',
-        '-avoid_negative_ts',
-        'make_zero',
-        segmentPattern,
-      );
+      args.push('-i', sourcePath, '-map', '0:v:0', '-map', '0:a?', '-c:v', 'copy', '-c:a', canStreamCopyAudio ? 'copy' : 'aac', ...(canStreamCopyAudio ? [] : ['-b:a', '192k']), '-f', 'segment', '-segment_time', String(Math.max(5, Math.round(cutConfig.clipDurationSec))), '-reset_timestamps', '1', '-avoid_negative_ts', 'make_zero', segmentPattern);
 
       const segRes = await runBinary('ffmpeg', args);
-      if (segRes.code !== 0) {
-        throw new Error(`FFmpeg falló al segmentar: ${segRes.stderr.slice(-400)}`);
-      }
+      if (segRes.code !== 0) throw new Error(`FFmpeg falló al segmentar: ${segRes.stderr.slice(-400)}`);
 
-      const files = (await fs.readdir(dirs.clipsDir))
-        .filter((f) => f.startsWith('seg_') && f.endsWith('.mp4'))
-        .sort();
-
+      const files = (await fs.readdir(dirs.clipsDir)).filter((f) => f.startsWith('seg_') && f.endsWith('.mp4')).sort();
       let runningStart = cutConfig.mode === 'range' ? cutConfig.rangeStartSec : 0;
 
       for (let i = 0; i < files.length; i++) {
@@ -654,45 +657,28 @@ export async function runSplitJob(projectId: string, cutConfig: CutConfig): Prom
         const oldPath = resolveSafePath(dirs.clipsDir, rawName);
         const newPath = resolveSafePath(dirs.clipsDir, finalName);
         await fs.rename(oldPath, newPath);
-
         const clipMeta = await probeVideo(newPath);
         const clipStat = await fs.stat(newPath);
         const actualDur = clipMeta.durationSec > 0 ? clipMeta.durationSec : cutConfig.clipDurationSec;
         const startSec = Number(runningStart.toFixed(2));
         const endSec = Number((runningStart + actualDur).toFixed(2));
         runningStart = endSec;
-
         const thumbName = `thumb_${String(idx).padStart(3, '0')}.jpg`;
         const thumbPath = resolveSafePath(dirs.thumbsDir, thumbName);
         await generateThumbnail(newPath, thumbPath, Math.min(actualDur * 0.25, 3));
 
-        generatedClips.push({
-          id: uuidv4(),
-          index: idx,
-          filename: finalName,
-          thumbnailFilename: thumbName,
-          startSec,
-          endSec,
-          durationSec: Number(actualDur.toFixed(2)),
-          sizeBytes: clipStat.size,
-          hasBurnedSubtitles: false,
-          downloadCount: 0,
-        });
-
+        generatedClips.push({ id: uuidv4(), index: idx, filename: finalName, thumbnailFilename: thumbName, startSec, endSec, durationSec: Number(actualDur.toFixed(2)), sizeBytes: clipStat.size, hasBurnedSubtitles: false, downloadCount: 0 });
         await updateProject(projectId, (p) => ({
           ...p,
           clips: [...generatedClips],
           progress: {
-            phase: 'cutting',
-            percent: Math.min(99, 50 + Math.round(((i + 1) / files.length) * 48)),
-            currentClip: idx,
-            totalClips: files.length,
+            phase: 'cutting', percent: Math.min(99, 50 + Math.round(((i + 1) / files.length) * 48)),
+            currentClip: idx, totalClips: files.length,
             message: `Generando miniaturas y verificando fragmento ${idx} de ${files.length}...`,
           },
         }));
       }
     } else {
-      // Accurate re-encoding pass (with optional burned-in ASS subtitles)
       for (let i = 0; i < windows.length; i++) {
         const w = windows[i];
         const dur = Math.max(0.5, w.endSec - w.startSec);
@@ -704,8 +690,7 @@ export async function runSplitJob(projectId: string, cutConfig: CutConfig): Prom
           progress: {
             phase: shouldBurnSubs ? 'burning' : 'cutting',
             percent: Math.round((i / windows.length) * 95) + 2,
-            currentClip: w.index,
-            totalClips: windows.length,
+            currentClip: w.index, totalClips: windows.length,
             message: shouldBurnSubs
               ? `Procesando y grabando subtítulos en fragmento ${w.index} de ${windows.length}...`
               : `Codificando fragmento exacto ${w.index} de ${windows.length}...`,
@@ -714,56 +699,17 @@ export async function runSplitJob(projectId: string, cutConfig: CutConfig): Prom
 
         let vfArgs: string[] = [];
         let tempAssPath: string | null = null;
-
         if (shouldBurnSubs) {
-          const assContent = cuesToAss(
-            project.subtitles,
-            project.subtitleStyle,
-            project.metadata.width || 1920,
-            project.metadata.height || 1080,
-            w.startSec,
-            w.endSec,
-          );
+          const assContent = cuesToAss(project.subtitles, project.subtitleStyle, project.metadata.width || 1920, project.metadata.height || 1080, w.startSec, w.endSec);
           tempAssPath = resolveSafePath(dirs.subtitlesDir, `clip_${w.index}.ass`);
           await fs.writeFile(tempAssPath, assContent, 'utf8');
           vfArgs = ['-vf', `ass=${tempAssPath}`];
         }
 
-        const encodeArgs = [
-          '-y',
-          '-ss',
-          String(w.startSec),
-          '-i',
-          sourcePath,
-          '-t',
-          String(dur),
-          '-map',
-          '0:v:0',
-          '-map',
-          '0:a?',
-          ...vfArgs,
-          '-c:v',
-          'libx264',
-          '-preset',
-          'veryfast',
-          '-crf',
-          '19',
-          '-c:a',
-          'aac',
-          '-b:a',
-          '192k',
-          '-movflags',
-          '+faststart',
-          clipPath,
-        ];
-
+        const encodeArgs = ['-y', '-ss', String(w.startSec), '-i', sourcePath, '-t', String(dur), '-map', '0:v:0', '-map', '0:a?', ...vfArgs, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', clipPath];
         const encRes = await runBinary('ffmpeg', encodeArgs);
-        if (tempAssPath) {
-          await fs.rm(tempAssPath, { force: true }).catch(() => undefined);
-        }
-        if (encRes.code !== 0) {
-          throw new Error(`Error al procesar fragmento ${w.index}: ${encRes.stderr.slice(-300)}`);
-        }
+        if (tempAssPath) await fs.rm(tempAssPath, { force: true }).catch(() => undefined);
+        if (encRes.code !== 0) throw new Error(`Error al procesar fragmento ${w.index}: ${encRes.stderr.slice(-300)}`);
 
         const clipStat = await fs.stat(clipPath);
         const thumbName = `thumb_${String(w.index).padStart(3, '0')}.jpg`;
@@ -771,42 +717,23 @@ export async function runSplitJob(projectId: string, cutConfig: CutConfig): Prom
         await generateThumbnail(clipPath, thumbPath, Math.min(dur * 0.25, 3));
 
         generatedClips.push({
-          id: uuidv4(),
-          index: w.index,
-          filename: clipName,
+          id: uuidv4(), index: w.index, filename: clipName,
           burnedFilename: shouldBurnSubs ? clipName : undefined,
-          thumbnailFilename: thumbName,
-          startSec: w.startSec,
-          endSec: w.endSec,
-          durationSec: Number(dur.toFixed(2)),
-          sizeBytes: clipStat.size,
+          thumbnailFilename: thumbName, startSec: w.startSec, endSec: w.endSec,
+          durationSec: Number(dur.toFixed(2)), sizeBytes: clipStat.size,
           burnedSizeBytes: shouldBurnSubs ? clipStat.size : undefined,
-          hasBurnedSubtitles: shouldBurnSubs,
-          downloadCount: 0,
+          hasBurnedSubtitles: shouldBurnSubs, downloadCount: 0,
         });
-
-        await updateProject(projectId, (p) => ({
-          ...p,
-          clips: [...generatedClips],
-        }));
+        await updateProject(projectId, (p) => ({ ...p, clips: [...generatedClips] }));
       }
     }
 
     await updateProject(projectId, (p) => ({
-      ...p,
-      status: 'completed',
-      processedAt: new Date().toISOString(),
-      clips: generatedClips,
-      progress: {
-        phase: 'idle',
-        percent: 100,
-        currentClip: generatedClips.length,
-        totalClips: generatedClips.length,
-        message: `${generatedClips.length} fragmentos generados correctamente`,
-      },
+      ...p, status: 'completed', processedAt: new Date().toISOString(), clips: generatedClips,
+      progress: { phase: 'idle', percent: 100, currentClip: generatedClips.length, totalClips: generatedClips.length, message: `${generatedClips.length} fragmentos generados correctamente` },
     }));
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Error durante la división del video.';
+    const message = err instanceof Error ? err.message : 'Error al procesar el video.';
     await updateProject(projectId, (p) => ({
       ...p,
       status: 'error',
@@ -825,35 +752,19 @@ export async function runSplitJob(projectId: string, cutConfig: CutConfig): Prom
 
 export async function burnSubtitlesToExistingClips(projectId: string): Promise<void> {
   const project = getProjectById(projectId);
-  if (!project || !project.metadata) {
-    throw new Error('Proyecto no encontrado.');
-  }
-  if (project.subtitles.length === 0) {
-    throw new Error('Primero genera o agrega subtítulos antes de integrarlos a los fragmentos.');
-  }
-  if (project.clips.length === 0) {
-    throw new Error('Primero corta el video para generar los fragmentos.');
-  }
+  if (!project || !project.metadata) throw new Error('Proyecto no encontrado.');
+  if (project.subtitles.length === 0) throw new Error('Primero genera o agrega subtítulos antes de integrarlos.');
+  if (project.clips.length === 0) throw new Error('Primero corta el video para generar los fragmentos.');
 
   const dirs = getProjectDirs(projectId);
   const total = project.clips.length;
-
   await updateProject(projectId, (p) => ({
-    ...p,
-    status: 'processing',
-    errorMessage: undefined,
-    progress: {
-      phase: 'burning',
-      percent: 2,
-      currentClip: 0,
-      totalClips: total,
-      message: 'Aplicando estilo de subtítulos a los fragmentos...',
-    },
+    ...p, status: 'processing', errorMessage: undefined,
+    progress: { phase: 'burning', percent: 2, currentClip: 0, totalClips: total, message: 'Aplicando estilo de subtítulos a los fragmentos...' },
   }));
 
   try {
     const updatedClips: VideoClip[] = [];
-
     for (let i = 0; i < project.clips.length; i++) {
       const clip = project.clips[i];
       const baseClipPath = resolveSafePath(dirs.clipsDir, clip.filename);
@@ -863,84 +774,33 @@ export async function burnSubtitlesToExistingClips(projectId: string): Promise<v
       await updateProject(projectId, (p) => ({
         ...p,
         progress: {
-          phase: 'burning',
-          percent: Math.round((i / total) * 95) + 3,
-          currentClip: i + 1,
-          totalClips: total,
+          phase: 'burning', percent: Math.round((i / total) * 95) + 3,
+          currentClip: i + 1, totalClips: total,
           message: `Integrando subtítulos en fragmento ${i + 1} de ${total}...`,
         },
       }));
 
-      const assContent = cuesToAss(
-        project.subtitles,
-        project.subtitleStyle,
-        project.metadata.width || 1920,
-        project.metadata.height || 1080,
-        clip.startSec,
-        clip.endSec,
-      );
+      const assContent = cuesToAss(project.subtitles, project.subtitleStyle, project.metadata.width || 1920, project.metadata.height || 1080, clip.startSec, clip.endSec);
       const tempAssPath = resolveSafePath(dirs.subtitlesDir, `burn_${clip.index}.ass`);
       await fs.writeFile(tempAssPath, assContent, 'utf8');
 
-      const res = await runBinary('ffmpeg', [
-        '-y',
-        '-i',
-        baseClipPath,
-        '-vf',
-        `ass=${tempAssPath}`,
-        '-c:v',
-        'libx264',
-        '-preset',
-        'veryfast',
-        '-crf',
-        '19',
-        '-c:a',
-        'copy',
-        '-movflags',
-        '+faststart',
-        burnedPath,
-      ]);
-
+      const res = await runBinary('ffmpeg', ['-y', '-i', baseClipPath, '-vf', `ass=${tempAssPath}`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-c:a', 'copy', '-movflags', '+faststart', burnedPath]);
       await fs.rm(tempAssPath, { force: true }).catch(() => undefined);
-
-      if (res.code !== 0) {
-        throw new Error(`No se pudieron grabar subtítulos en fragmento ${clip.index}.`);
-      }
+      if (res.code !== 0) throw new Error(`No se pudieron grabar subtítulos en fragmento ${clip.index}.`);
 
       const stat = await fs.stat(burnedPath);
-      updatedClips.push({
-        ...clip,
-        burnedFilename: burnedName,
-        burnedSizeBytes: stat.size,
-        hasBurnedSubtitles: true,
-      });
+      updatedClips.push({ ...clip, burnedFilename: burnedName, burnedSizeBytes: stat.size, hasBurnedSubtitles: true });
     }
 
     await updateProject(projectId, (p) => ({
-      ...p,
-      status: 'completed',
-      clips: updatedClips,
-      progress: {
-        phase: 'idle',
-        percent: 100,
-        currentClip: total,
-        totalClips: total,
-        message: 'Subtítulos integrados en todos los fragmentos',
-      },
+      ...p, status: 'completed', clips: updatedClips,
+      progress: { phase: 'idle', percent: 100, currentClip: total, totalClips: total, message: 'Subtítulos integrados en todos los fragmentos' },
     }));
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Error al integrar subtítulos.';
     await updateProject(projectId, (p) => ({
-      ...p,
-      status: 'completed',
-      errorMessage: message,
-      progress: {
-        phase: 'idle',
-        percent: 0,
-        currentClip: 0,
-        totalClips: 0,
-        message,
-      },
+      ...p, status: 'completed', errorMessage: message,
+      progress: { phase: 'idle', percent: 0, currentClip: 0, totalClips: 0, message },
     }));
     throw err;
   }
